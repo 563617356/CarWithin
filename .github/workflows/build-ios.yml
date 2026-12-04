@@ -25,16 +25,49 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
+      # The MFi accessory identity is private material. Keep it in an Actions secret
+      # (base64 of a .tar.gz containing certificate.p7b, leaf.cer and private.x963)
+      # instead of committing it to this public repository.
+      - name: Stage MFi identity (optional)
+        env:
+          MFI_IDENTITY_B64: ${{ secrets.MFI_IDENTITY_B64 }}
+        run: |
+          set -euo pipefail
+          if [ -z "${MFI_IDENTITY_B64:-}" ]; then
+            echo "No MFI_IDENTITY_B64 secret configured; building without bundled MFi identity."
+            exit 0
+          fi
+          mkdir -p App/BundledIdentity
+          python3 - <<'PY'
+          import base64, io, os, tarfile
+          raw = base64.b64decode(os.environ['MFI_IDENTITY_B64'], validate=True)
+          expected = {'certificate.p7b', 'leaf.cer', 'private.x963'}
+          with tarfile.open(fileobj=io.BytesIO(raw), mode='r:gz') as archive:
+              members = archive.getmembers()
+              if {member.name for member in members} != expected:
+                  raise SystemExit('MFi identity archive must contain exactly the three identity files')
+              if any(not member.isfile() or member.size == 0 or member.size > 65536 for member in members):
+                  raise SystemExit('Invalid MFi identity file in archive')
+              archive.extractall('App/BundledIdentity', filter='data')
+          PY
+          ls -l App/BundledIdentity
+
       - name: Resolve version from Info.plist
         id: version
         run: |
           set -euo pipefail
           VERSION=$(python3 -c 'import plistlib; print(plistlib.load(open("App/Info.plist", "rb"))["CFBundleShortVersionString"])')
           BUILD=$(python3 -c 'import plistlib; print(plistlib.load(open("App/Info.plist", "rb"))["CFBundleVersion"])')
-          NAME="CarWithin-${VERSION}-dlna-unsigned.ipa"
+          if [ -f App/BundledIdentity/private.x963 ]; then
+            SUFFIX='-mfi'
+          else
+            SUFFIX=''
+          fi
+          NAME="CarWithin-${VERSION}-dlna${SUFFIX}-unsigned.ipa"
           echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
           echo "build=${BUILD}" >> "$GITHUB_OUTPUT"
           echo "ipa_name=${NAME}" >> "$GITHUB_OUTPUT"
+          echo "artifact_name=CarWithin-${VERSION}-b${BUILD}-dlna${SUFFIX}-unsigned" >> "$GITHUB_OUTPUT"
 
       - name: Generate Xcode project
         env:
@@ -68,7 +101,7 @@ jobs:
       - name: Upload IPA artifact
         uses: actions/upload-artifact@v4
         with:
-          name: CarWithin-${{ steps.version.outputs.version }}-b${{ steps.version.outputs.build }}-dlna-unsigned
+          name: ${{ steps.version.outputs.artifact_name }}
           path: build/${{ steps.version.outputs.ipa_name }}
           if-no-files-found: error
           retention-days: 90

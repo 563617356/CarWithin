@@ -25,7 +25,9 @@ Public unsigned builds must specify PRODUCT_BUNDLE_IDENTIFIER=com.hanlinzhou.Sam
 
 ## 云编译（GitHub Actions）
 
-`.github/workflows/build-ios.yml` 会在 macOS 运行器上生成工程、构建未签名 arm64 Release 包，并把 IPA 上传为 Actions Artifact；推送 `v*` 标签时还会把同一个 IPA 附加到 Release。产物使用公开 bundle ID `com.hanlinzhou.SameDeviceCarPlayPoC`，不携带 MFi 身份或 Apple 签名材料。手动触发：在 GitHub 仓库 Actions 页面选择 **Build iOS unsigned IPA (DLNA)** 并点 Run workflow。
+`.github/workflows/build-ios.yml` 会在 macOS 运行器上生成工程、构建未签名 arm64 Release 包，并把 IPA 上传为 Actions Artifact；推送 `v*` 标签时还会把同一个 IPA 附加到 Release。产物使用公开 bundle ID `com.hanlinzhou.SameDeviceCarPlayPoC`，不携带 Apple 签名材料。手动触发：在 GitHub 仓库 Actions 页面选择 **Build iOS unsigned IPA (DLNA)** 并点 Run workflow。
+
+MFi 配件身份不会提交到公开仓库。若要让云编译产物内置身份，先在仓库 Actions Secrets 中设置 `MFI_IDENTITY_B64`：内容是把 `certificate.p7b`、`leaf.cer`、`private.x963` 三个文件打包为 tar.gz 后再做 base64（可用 `Tools/convert_diplay_identity.swift` 从 `certificate.p7b` + `identity.pk8` 生成三件套）。设置后工作流会在生成 Xcode 工程前把它们放入 `App/BundledIdentity/`，产物文件名带 `-mfi` 后缀；未设置时仍可正常编译，只是不包含内置身份，需要在 App 内从 Documents/IdentityImport 导入。
 
 ## Android
 
