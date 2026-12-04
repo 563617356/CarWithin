@@ -5,6 +5,6 @@ on:
 
 jobs:
   probe:
-    runs-on: ubuntu-latest
+    runs-on: macos-latest
     steps:
       - run: echo "runner is alive"
