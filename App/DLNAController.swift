@@ -38,8 +38,7 @@ final class DLNAController {
     var onState: ((String) -> Void)?
     var onRenderers: (([DLNARenderer]) -> Void)?
 
-    override init() {
-        super.init()
+    init() {
         let defaults = UserDefaults.standard
         guard let control = defaults.string(forKey: "dlnaControlURL").flatMap(URL.init(string:)),
               let location = defaults.string(forKey: "dlnaLocation").flatMap(URL.init(string:)) else { return }
