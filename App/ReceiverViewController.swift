@@ -62,7 +62,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
     }()
     private var receivesAudioFromAnotherDevice: Bool { modeControl.selectedSegmentIndex == 0 }
     private var soundOutput: SoundOutput {
-        if outputMode == .carLife || outputMode == .airPlay || outputMode.usesInstrumentWiFi { return .phone }
+        if outputMode == .carLife || outputMode == .airPlay || outputMode == .dlna || outputMode.usesInstrumentWiFi { return .phone }
         if selectedSoundOutput == .carWithin && !receivesAudioFromAnotherDevice { return .phone }
         if selectedSoundOutput == .browser && !videoOutputSwitch.isOn { return .phone }
         return selectedSoundOutput
@@ -311,10 +311,21 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
     private func updateZxMotoStatus(_ message: String) { zxmotoStatus.text = message }
     private let carLifeCard = UIStackView()
     private let airPlayCard = UIStackView()
+    private let dlnaCard = UIStackView()
     private let carLifeCardStatus = UILabel()
     private let airPlayCardStatus = UILabel()
+    private let dlnaCardStatus = UILabel()
     private let airPlayRoutePicker = AVRoutePickerView()
     private let airPlayRetryButton = UIButton(type: .system)
+    private let dlna = DLNAController()
+    private let dlnaStatus = StatusLabel()
+    private let dlnaAddressField = UITextField()
+    private var dlnaStreamURL: URL?
+    private func updateDLNAStatus(_ message: String) {
+        dlnaStatus.text = message
+        dlnaCardStatus.text = message
+        if outputMode == .dlna { statusLabel.text = message }
+    }
     private let browserURLLabel = UILabel()
     private let browserViewersLabel = UILabel()
     private let browserCopyButton = UIButton(type: .system)
@@ -344,8 +355,9 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         case kove800XHard = 46
         case shouqu5 = 47, shouqu62 = 48
         case shouqu5JPEG = 49
+        case dlna = 50
         // Display order is independent of the persisted raw values above.
-        static let menuOrder: [Self] = [.browser, .carLife, .airPlay, .ninebot43, .ninebot, .ninebotSeven, .tailing, .zeeho, .zeehoAE5i, .zeehoSEPlus, .zeehoAE2, .zeehoAE4i, .cfmoto5, .cfmoto62, .cfmoto700MT, .cfmoto800MT, .cfmoto675SRR, .shouqu, .shouqu5, .shouqu5JPEG, .shouqu62, .ns150la, .sundiroNS125LA, .ns150gx25, .zongshenRT150E, .zxmoto25, .zxmoto26, .benelliTRK, .vogeDS800X, .zontes368E, .zontes368G, .zontes703RR, .qjSRT550, .kove625X, .moriniXCape1200, .kove450Rally, .kove800X, .kove650, .qjSaisai450, .qjSaisai600RS, .cfmoto500SR, .vogeSR150C, .kove800XEasyConn, .kove800XTravel24, .kove450R, .kove450RR, .kove450RRHighPerf, .kove450RRManIsland2, .kove800XHard]
+        static let menuOrder: [Self] = [.browser, .carLife, .airPlay, .dlna, .ninebot43, .ninebot, .ninebotSeven, .tailing, .zeeho, .zeehoAE5i, .zeehoSEPlus, .zeehoAE2, .zeehoAE4i, .cfmoto5, .cfmoto62, .cfmoto700MT, .cfmoto800MT, .cfmoto675SRR, .shouqu, .shouqu5, .shouqu5JPEG, .shouqu62, .ns150la, .sundiroNS125LA, .ns150gx25, .zongshenRT150E, .zxmoto25, .zxmoto26, .benelliTRK, .vogeDS800X, .zontes368E, .zontes368G, .zontes703RR, .qjSRT550, .kove625X, .moriniXCape1200, .kove450Rally, .kove800X, .kove650, .qjSaisai450, .qjSaisai600RS, .cfmoto500SR, .vogeSR150C, .kove800XEasyConn, .kove800XTravel24, .kove450R, .kove450RR, .kove450RRHighPerf, .kove450RRManIsland2, .kove800XHard]
         var menuIndex: Int { Self.menuOrder.firstIndex(of: self)! }
         var isZXMoto: Bool { self == .zxmoto25 || self == .zxmoto26 }
         var zxmotoPresetAddress: String? {
@@ -360,6 +372,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
             case .browser: return CWL("浏览器")
             case .carLife: return "CarLife"
             case .airPlay: return "AirPlay"
+            case .dlna: return CWL("DLNA 车机")
             case .ninebot43: return CWL("九号 4.3 寸")
             case .ninebot: return CWL("九号 5 寸")
             case .ninebotSeven: return CWL("九号 7 寸")
@@ -868,6 +881,21 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         airPlayCard.addArrangedSubview(airPlayRetryButton)
         stack.addArrangedSubview(airPlayCard)
 
+        configureConnectionCard(dlnaCard, title: CWL("DLNA 车机投屏"), symbol: "tv.and.hifispeaker.fill", color: .systemPurple,
+            instructions: CWL("车机开启 DLNA/UPnP 接收并与 iPhone 连同一 Wi-Fi。先扫描选择车机，再启动 CarPlay；画面由车机直接拉取，触控和声音仍在 iPhone。"),
+            status: dlnaCardStatus)
+        let dlnaScan = UIButton(type: .system)
+        dlnaScan.configuration = .tinted()
+        dlnaScan.configuration?.title = CWL("扫描 DLNA 车机")
+        dlnaScan.addAction(UIAction { [weak self] _ in self?.dlna.scan() }, for: .touchUpInside)
+        dlnaCard.addArrangedSubview(dlnaScan)
+        let dlnaSettings = UIButton(type: .system)
+        dlnaSettings.configuration = .tinted()
+        dlnaSettings.configuration?.title = CWL("连接设置")
+        dlnaSettings.addAction(UIAction { [weak self] _ in self?.revealSettings(output: true) }, for: .touchUpInside)
+        dlnaCard.addArrangedSubview(dlnaSettings)
+        stack.addArrangedSubview(dlnaCard)
+
         inlineVideoContainer.isHidden = true
         inlineVideoContainer.clipsToBounds = true
         inlineVideoContainer.layer.cornerRadius = 20
@@ -1036,8 +1064,21 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         }
         receiver.onAirPlayReady = { [weak self] id in
             guard let self, self.airPlayStreamID == id else { return }
-            self.airPlayReady = true
-            self.startAirPlayTransport()
+            if self.outputMode == .dlna {
+                self.startDLNATransport()
+            } else {
+                self.airPlayReady = true
+                self.startAirPlayTransport()
+            }
+        }
+        dlna.onLog = { [weak self] in self?.log($0) }
+        dlna.onState = { [weak self] message in
+            guard let self else { return }
+            self.updateDLNAStatus(message)
+        }
+        dlna.onRenderers = { [weak self] _ in
+            guard let self else { return }
+            (self.settingsNavigation?.topViewController as? SettingsPageController)?.reload()
         }
         receiver.onVideoOutputState = { [weak self] message in
             self?.portStatus.text = message
@@ -1359,7 +1400,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
     @objc private func saveBrowserPorts() {
         guard !running, let browserPort else { return }
         let defaults = UserDefaults.standard
-        if outputMode == .airPlay {
+        if outputMode == .airPlay || outputMode == .dlna {
             defaults.set(Int(browserPort), forKey: "videoOutputPort")
             return
         }
@@ -1371,6 +1412,10 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
             defaults.removeObject(forKey: "secureVideoOutputPort")
         }
     }
+    @objc private func saveDLNAAddress() {
+        UserDefaults.standard.set(dlnaAddressField.text ?? "", forKey: "dlnaManualAddress")
+    }
+
     @objc private func videoOutputToggled() {
         guard !running else { return }
         UserDefaults.standard.set(videoOutputSwitch.isOn, forKey: "videoOutputEnabled")
@@ -1464,10 +1509,15 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         videoOutputSwitch.isEnabled = !running && outputMode == .browser
         videoOutputPortField.isEnabled = !running && outputMode == .browser && videoOutputSwitch.isOn
         secureVideoOutputPortField.isEnabled = videoOutputPortField.isEnabled
-        if outputMode == .airPlay {
+        if outputMode == .airPlay || outputMode == .dlna {
             videoOutputPortField.isEnabled = !running
             if !running {
-                updateAirPlayStatus(browserPort == nil ? CWL("播放端口请输入 1–65535。") : CWL("等待启动 CarPlay。"))
+                if outputMode == .airPlay {
+                    updateAirPlayStatus(browserPort == nil ? CWL("播放端口请输入 1–65535。") : CWL("等待启动 CarPlay。"))
+                } else {
+                    updateDLNAStatus(browserPort == nil ? CWL("DLNA：播放端口请输入 1–65535。")
+                                                      : CWL("DLNA：扫描并选择车机后启动 CarPlay。"))
+                }
             }
         }
         secureVideoOutputPortField.placeholder = String(defaultSecurePort)
@@ -1490,6 +1540,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         if !running { updateTailingStatus(CWL("等待启动 CarPlay · 仪表 IP：{1}", [String(describing: tailingAddressField.text ?? "192.168.1.1")])) }
         carLifeCard.isHidden = !showsLocalOutput || outputMode != .carLife
         airPlayCard.isHidden = !showsLocalOutput || outputMode != .airPlay
+        dlnaCard.isHidden = !showsLocalOutput || outputMode != .dlna
         browserCard.isHidden = outputMode != .browser || !videoOutputSwitch.isOn
         guard outputMode == .browser, videoOutputSwitch.isOn else { return }
         refreshBrowserAddressLabels()
@@ -1537,7 +1588,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
             : followsCarScreen ? (screen.map { CWL("车机屏幕 {1}", [String(describing: $0.title)]) } ?? CWL("尚无车机屏幕，用固定分辨率")) : CWL("固定尺寸")
         log(CWL("画面计划：{1}×{2} @ {3} FPS {4}（{5}{6}）", [String(describing: plan.width), String(describing: plan.height), String(describing: plan.fps), String(describing: plan.codec.displayName), String(describing: source), String(describing: lightLevel > 0 ? CWL("，减轻档 {1}", [String(describing: lightLevel)]) : "")]))
         config.browserAudio = soundOutput == .browser && config.videoOutputPort != nil && outputMode == .browser
-        if outputMode == .airPlay, config.videoOutputPort != nil { config.airPlayStreamID = UUID() }
+        if (outputMode == .airPlay || outputMode == .dlna), config.videoOutputPort != nil { config.airPlayStreamID = UUID() }
         if let profile = outputMode.zeehoProfile {
             config.zeehoProfile = profile
             config.zeehoQianjiang = outputMode == .qjSaisai450
@@ -1912,7 +1963,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
             }
             outputPort = browserPort
             httpsPort = secureBrowserPort
-        } else if outputMode == .airPlay {
+        } else if outputMode == .airPlay || outputMode == .dlna {
             guard let browserPort else {
                 revealSettings(output: true)
                 return
@@ -2219,7 +2270,10 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         airPlayPlayer = nil
         airPlayStreamID = nil; airPlayStreamURL = nil
         airPlayRetryButton.isHidden = true
+        dlna.stop()
+        dlnaStreamURL = nil
         updateAirPlayStatus(CWL("等待启动 CarPlay。"))
+        updateDLNAStatus(CWL("DLNA：扫描并选择车机后启动 CarPlay。"))
         updateCarLifeStatus(CWL("等待启动 CarPlay。"))
         running = false
         sessionHasVehicleButton = false
@@ -2390,7 +2444,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         refreshCurrentNetwork(requestPermission: false)
     }
     private func setEditing(_ value: Bool) {
-        [nameField, ipField, ssidField, passwordField, channelField, videoOutputPortField, secureVideoOutputPortField].forEach { $0.isEnabled = value }
+        [nameField, ipField, ssidField, passwordField, channelField, videoOutputPortField, secureVideoOutputPortField, dlnaAddressField].forEach { $0.isEnabled = value }
         openNetworkSwitch.isEnabled = value
         videoOutputSwitch.isEnabled = value && outputMode == .browser
         orientationControl.isEnabled = value
@@ -2785,6 +2839,9 @@ extension ReceiverViewController {
         carLifeAddressField.addTarget(self, action: #selector(saveHeadUnitOutput), for: .editingDidEnd)
         updateCarLifeStatus(CWL("等待启动 CarPlay。"))
         updateAirPlayStatus(CWL("等待启动 CarPlay。"))
+        updateDLNAStatus(CWL("DLNA：扫描并选择车机后启动 CarPlay。"))
+        dlnaAddressField.text = defaults.string(forKey: "dlnaManualAddress") ?? dlna.selected?.avTransportControlURL.absoluteString
+        dlnaAddressField.addTarget(self, action: #selector(saveDLNAAddress), for: .editingDidEnd)
         videoOutputSwitch.isOn = defaults.object(forKey: "videoOutputEnabled") as? Bool ?? true
         videoOutputSwitch.addTarget(self, action: #selector(videoOutputToggled), for: .valueChanged)
         videoOutputPortField.text = String(defaults.object(forKey: "videoOutputPort") as? Int ?? 9888)
@@ -2803,7 +2860,7 @@ extension ReceiverViewController {
         }
         nameField.addTarget(self, action: #selector(receiverNameChanged), for: .editingDidEnd)
         channelField.keyboardType = .numberPad
-        [nameField, ipField, ssidField, passwordField, channelField, carLifeAddressField, tailingAddressField, zxmotoAddressField, zxmotoPortField, ninebotAddressField, ninebot43AddressField, zeehoAddressField, zeehoSEPlusAddressField, qjZeehoAddressField, cfmotoAddressField, motorcycleAddressField, eryaVideoPortField, eryaControlPortField, videoOutputPortField, secureVideoOutputPortField, httpsDomainField, httpsTokenField].forEach {
+        [nameField, ipField, ssidField, passwordField, channelField, carLifeAddressField, tailingAddressField, zxmotoAddressField, zxmotoPortField, ninebotAddressField, ninebot43AddressField, zeehoAddressField, zeehoSEPlusAddressField, qjZeehoAddressField, cfmotoAddressField, motorcycleAddressField, eryaVideoPortField, eryaControlPortField, videoOutputPortField, secureVideoOutputPortField, httpsDomainField, httpsTokenField, dlnaAddressField].forEach {
             $0.returnKeyType = .done
             $0.addTarget($0, action: #selector(UIResponder.resignFirstResponder), for: .editingDidEndOnExit)
             if $0.inputAccessoryView == nil {
@@ -3754,6 +3811,7 @@ extension ReceiverViewController {
         case .browser: return browserOutputSections()
         case .carLife: return carLifeOutputSections()
         case .airPlay: return airPlayOutputSections()
+        case .dlna: return dlnaOutputSections()
         case .tailing: return tailingOutputSections()
         case .zxmoto25, .zxmoto26:
             return [SettingsSection(outputMode.title,
@@ -3905,6 +3963,31 @@ extension ReceiverViewController {
         ]
     }
 
+    private func dlnaOutputSections() -> [SettingsSection] {
+        var rows: [SettingsRow] = [
+            .action(CWL("扫描 DLNA 车机"), icon: ("radar", .systemPurple)) { [weak self] in self?.dlna.scan() },
+            .field(CWL("手动控制地址"), dlnaAddressField, placeholder: "http://192.168.1.10:49152/AVTransport/control"),
+            .action(CWL("使用手动地址"), icon: ("link", .systemPurple)) { [weak self] in
+                guard let self else { return }
+                self.dlna.selectManual(self.dlnaAddressField.text ?? "")
+            },
+            .field(CWL("播放端口"), videoOutputPortField),
+            .note(dlnaStatus)
+        ]
+        for renderer in dlna.renderers {
+            let name = renderer.name
+            let selected = dlna.selected == renderer
+            rows.append(.action(name, icon: (selected ? "checkmark.circle.fill" : "tv", .systemPurple), detail: { renderer.host }) { [weak self] in
+                self?.dlna.select(renderer)
+            })
+        }
+        return [
+            SettingsSection(CWL("DLNA 车机投屏"),
+                footer: CWL("车机需开启 DLNA/UPnP 渲染器并与 iPhone 同网。CarWithin 把直播地址交给车机拉取，因此要求车机支持 HLS 或 MP4 直播；不支持时车机可能拒绝播放。声音留在 iPhone。"),
+                rows)
+        ]
+    }
+
     private func prepareExternalOutput(configuration: ReceiverConfiguration) {
         if configuration.zeehoAddress != nil { updateZeehoStatus(CWL("正在连接极核仪表…")) }
         if configuration.motorcycleProfile != nil { updateMotorcycleStatus(CWL("正在连接摩托车仪表…")) }
@@ -3917,7 +4000,14 @@ extension ReceiverViewController {
         }
         guard let id = configuration.airPlayStreamID, let port = configuration.videoOutputPort else { return }
         airPlayStreamID = id
-        airPlayStreamURL = URL(string: "http://\(configuration.address):\(port)/airplay/\(id.uuidString)/master.m3u8")
+        let stream = URL(string: "http://\(configuration.address):\(port)/airplay/\(id.uuidString)/master.m3u8")
+        airPlayStreamURL = stream
+        if outputMode == .dlna {
+            dlnaStreamURL = stream
+            dlna.configure(localAddress: configuration.address)
+            updateDLNAStatus(CWL("DLNA：直播画面准备中，正在等待首帧…"))
+            return
+        }
         updateAirPlayStatus(CWL("正在准备直播画面…"))
     }
 
@@ -3934,6 +4024,11 @@ extension ReceiverViewController {
         } else {
             startAirPlayTransport()
         }
+    }
+
+    private func startDLNATransport() {
+        guard running, outputMode == .dlna, let url = dlnaStreamURL else { return }
+        dlna.cast(streamURL: url)
     }
 
     private func startAirPlayTransport() {

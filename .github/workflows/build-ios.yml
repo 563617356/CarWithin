@@ -1,0 +1,85 @@
+name: Build iOS unsigned IPA (DLNA)
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    tags: ['v*']
+    paths-ignore:
+      - '**.md'
+      - 'docs/**'
+  pull_request:
+    branches: [main]
+    paths-ignore:
+      - '**.md'
+      - 'docs/**'
+
+permissions:
+  contents: write
+
+concurrency:
+  group: ios-unsigned-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: macos-14
+    timeout-minutes: 30
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Resolve version from Info.plist
+        id: version
+        run: |
+          set -euo pipefail
+          VERSION=$(python3 -c 'import plistlib; print(plistlib.load(open("App/Info.plist", "rb"))["CFBundleShortVersionString"])')
+          BUILD=$(python3 -c 'import plistlib; print(plistlib.load(open("App/Info.plist", "rb"))["CFBundleVersion"])')
+          NAME="CarWithin-${VERSION}-dlna-unsigned.ipa"
+          echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
+          echo "build=${BUILD}" >> "$GITHUB_OUTPUT"
+          echo "ipa_name=${NAME}" >> "$GITHUB_OUTPUT"
+
+      - name: Generate Xcode project
+        env:
+          TDS_BUNDLE_IDENTIFIER: com.hanlinzhou.SameDeviceCarPlayPoC
+          TDS_DEVELOPMENT_TEAM: ''
+        run: python3 Tools/generate_project.py
+
+      - name: Build unsigned arm64 IPA
+        run: |
+          set -euo pipefail
+          xcodebuild -project TDSCarKit.xcodeproj -scheme TDSCarKit \
+            -configuration Release -sdk iphoneos \
+            -destination 'generic/platform=iOS' \
+            -derivedDataPath build/ios \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGN_IDENTITY='' \
+            PRODUCT_BUNDLE_IDENTIFIER=com.hanlinzhou.SameDeviceCarPlayPoC \
+            build
+
+      - name: Package IPA
+        run: |
+          set -euo pipefail
+          APP='build/ios/Build/Products/Release-iphoneos/TDSCarKit.app'
+          test -d "$APP"
+          mkdir -p build/ipa/Payload
+          cp -R "$APP" build/ipa/Payload/
+          cd build/ipa
+          zip -qry "../${{ steps.version.outputs.ipa_name }}" Payload
+          ls -lh "../${{ steps.version.outputs.ipa_name }}"
+
+      - name: Upload IPA artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: CarWithin-${{ steps.version.outputs.version }}-b${{ steps.version.outputs.build }}-dlna-unsigned
+          path: build/${{ steps.version.outputs.ipa_name }}
+          if-no-files-found: error
+          retention-days: 90
+
+      - name: Attach IPA to release
+        if: startsWith(github.ref, 'refs/tags/')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: build/${{ steps.version.outputs.ipa_name }}
+          generate_release_notes: true

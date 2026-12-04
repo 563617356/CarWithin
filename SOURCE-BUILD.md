@@ -23,6 +23,10 @@ The combined distribution is AGPL-3.0-only. See `LICENSE`, `THIRD_PARTY_NOTICES.
 
 Public unsigned builds must specify PRODUCT_BUNDLE_IDENTIFIER=com.hanlinzhou.SameDeviceCarPlayPoC. The maintainer device build uses com.xmz28.SameDeviceCarPlayPoC independently; App/Info.plist remains the sole version source.
 
+## 云编译（GitHub Actions）
+
+`.github/workflows/build-ios.yml` 会在 macOS 运行器上生成工程、构建未签名 arm64 Release 包，并把 IPA 上传为 Actions Artifact；推送 `v*` 标签时还会把同一个 IPA 附加到 Release。产物使用公开 bundle ID `com.hanlinzhou.SameDeviceCarPlayPoC`，不携带 MFi 身份或 Apple 签名材料。手动触发：在 GitHub 仓库 Actions 页面选择 **Build iOS unsigned IPA (DLNA)** 并点 Run workflow。
+
 ## Android
 
 公开 Android 版本 **1.0.7（构建 3）** 对应 `android-v1.0.7` 标签。复现 APK 时，打开该标签或源码 ZIP 中的 `android/` 项目。 [Android 构建说明](android/README.md#从源码构建) · [Android 对应源码](https://github.com/xmz28/CarWithin/tree/android-v1.0.7/android) · [源码 ZIP](https://github.com/xmz28/CarWithin/releases/download/android-v1.0.7/CarWithin-Android-1.0.7-source.zip)

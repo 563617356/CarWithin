@@ -126,6 +126,7 @@ CarPlay 运行中部分连接设置会锁定，停止后再修改。CarPlay 外�
 
 - **无线 CarLife。** 适用于兼容无线 CarLife 的车机。让车机与 iPhone 连到同一 Wi-Fi，在 CarWithin 选择 CarLife，再打开车机上的 CarLife，最后启动本机 CarPlay。车机 IP 可手动填写，留空时自动发现。画面与触控走 CarLife，声音可以走车机蓝牙。输出最高为 H.264、1080p、30 FPS。
 - **AirPlay（实验）。** 在输出方式选择 AirPlay，启动 CarPlay 并等待画面就绪。在主界面连接卡片点 AirPlay 图标，选取同一网络中的视频接收器。AirPlay 画面有缓冲，触控仍在 iPhone 上完成，声音沿用 iPhone 或车机蓝牙。
+- **DLNA 车机（实验）。** 适用于开启 DLNA/UPnP MediaRenderer 的 Linux 车机。在「当前输出」选择「DLNA 车机」，点「扫描 DLNA 车机」选取设备（也可在输出设置里填 AVTransport 控制地址），然后启动本机 CarPlay。CarWithin 只把直播地址交给车机拉取：车机需能访问 iPhone 的局域网地址，并支持 HLS/MP4 直播；不支持时车机可能拒绝播放。画面上限 1080p、30 FPS、H.264，触控和声音留在 iPhone。停止 CarPlay 时会向车机发送 Stop；部分车机仍会保留最后一帧。
 
 ### 凯越 800X 硬汉（实验）
 
