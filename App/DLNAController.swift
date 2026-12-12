@@ -113,21 +113,36 @@ final class DLNAController {
         defer { close(fd) }
         var reuse: Int32 = 1
         setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &reuse, socklen_t(MemoryLayout<Int32>.size))
-        // Bind to any local address: binding to the configured Wi-Fi IP can fail with
-        // EADDRNOTAVAIL (errno 49) when the interface changes after configuration.
-        var bindAddress = sockaddr_in()
-        bindAddress.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
-        bindAddress.sin_family = sa_family_t(AF_INET)
-        bindAddress.sin_port = 0
-        bindAddress.sin_addr.s_addr = inet_addr("0.0.0.0")
-        let bound = withUnsafePointer(to: &bindAddress) { pointer in
-            pointer.withMemoryRebound(to: sockaddr.self, capacity: 1) {
-                bind(fd, $0, socklen_t(MemoryLayout<sockaddr_in>.size))
+        setsockopt(fd, SOL_SOCKET, SO_REUSEPORT, &reuse, socklen_t(MemoryLayout<Int32>.size))
+        // Bind to the SSDP port itself, not a random one. Many renderers (Macast included)
+        // never reply to M-SEARCH but announce themselves with ssdp:alive NOTIFY packets
+        // sent to 239.255.255.250:1900. A socket on a random port cannot receive them.
+        func bindSSDP(port: UInt16) -> Int32 {
+            var address = sockaddr_in()
+            address.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
+            address.sin_family = sa_family_t(AF_INET)
+            address.sin_port = in_port_t(port).bigEndian
+            address.sin_addr.s_addr = inet_addr("0.0.0.0")
+            return withUnsafePointer(to: &address) { pointer in
+                pointer.withMemoryRebound(to: sockaddr.self, capacity: 1) {
+                    bind(fd, $0, socklen_t(MemoryLayout<sockaddr_in>.size))
+                }
             }
+        }
+        var bound = bindSSDP(port: Self.ssdpPort)
+        var listeningToNotify = bound == 0
+        if bound != 0 {
+            // Port 1900 unavailable: fall back to an ephemeral port and rely on M-SEARCH
+            // unicast replies only (some other renderers do answer those).
+            listeningToNotify = false
+            bound = bindSSDP(port: 0)
         }
         guard bound == 0 else {
             log(CWL("DLNA：SSDP 绑定失败（errno \(errno)）"))
             return []
+        }
+        if !listeningToNotify {
+            log(CWL("DLNA：1900 端口被占用，只能依靠 M-SEARCH 回应发现设备。"))
         }
         let preferred = inet_addr(localAddress)
         var interfaceAddress = in_addr(s_addr: preferred == INADDR_NONE ? inet_addr("0.0.0.0") : preferred)
@@ -174,7 +189,9 @@ final class DLNAController {
         }
 
         var results: [String: (URL, String)] = [:]
-        let deadline = Date().addingTimeInterval(4)
+        // NOTIFY is periodic rather than triggered, so listen long enough to catch a
+        // repeat announcement (Macast re-announces every few seconds).
+        let deadline = Date().addingTimeInterval(6)
         while Date() < deadline {
             var descriptor = pollfd(fd: fd, events: Int16(POLLIN), revents: 0)
             let ready = withUnsafeMutablePointer(to: &descriptor) { poll($0, 1, 400) }
