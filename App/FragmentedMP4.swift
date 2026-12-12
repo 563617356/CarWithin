@@ -122,7 +122,12 @@ enum FragmentedMP4 {
 /// Rolling, video-only HLS for AVPlayer and AirPlay video receivers. Access stays scoped
 /// to the current session URL, and the server owns all mutations on its serial queue.
 final class CarPlayHLS {
-    private static let targetDuration = 3
+    // Low-live-latency HLS: 1-second segments keep receiver-side buffering short.
+    // A player typically sits ~3 target durations behind live, so 3s -> ~1s here.
+    private static let targetDuration = 1
+    // Discard pending frames only on a real stall, not on ordinary jitter above the
+    // segment target; otherwise short segments could never be flushed at a keyframe.
+    private static let maxPendingDuration = 2
     enum Event { case none, ready, keyframeNeeded }
     private struct Segment {
         let number: UInt64
@@ -165,7 +170,7 @@ final class CarPlayHLS {
             segments.append(Segment(number: segmentNumber,
                 duration: Double(pendingDuration) / Double(format.timescale), data: pending))
             segmentNumber += 1
-            while segments.count > 12 || segments.reduce(0, { $0 + $1.data.count }) > 32 * 1024 * 1024 {
+            while segments.count > 6 || segments.reduce(0, { $0 + $1.data.count }) > 32 * 1024 * 1024 {
                 segments.removeFirst()
             }
             pending = Data(); pendingFrames = 0; pendingDuration = 0
@@ -185,7 +190,7 @@ final class CarPlayHLS {
             sequence &+= 1
             pendingDuration += UInt64(duration)
             decodeTime += UInt64(duration)
-            if pending.count > 8 * 1024 * 1024 || pendingDuration > UInt64(Self.targetDuration) * UInt64(format.timescale) {
+            if pending.count > 8 * 1024 * 1024 || pendingDuration > UInt64(Self.maxPendingDuration) * UInt64(format.timescale) {
                 discardPending()
             }
         }
@@ -194,7 +199,7 @@ final class CarPlayHLS {
             return .ready
         }
         let duration = Double(pendingDuration) / Double(format.timescale)
-        if (duration >= 1 || pendingFrames == 0), arrivalUs - requestedAt >= 1_000_000 {
+        if (duration >= 0.6 || pendingFrames == 0), arrivalUs - requestedAt >= 600_000 {
             requestedAt = arrivalUs
             return .keyframeNeeded
         }
