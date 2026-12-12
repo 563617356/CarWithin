@@ -3966,7 +3966,7 @@ extension ReceiverViewController {
     private func dlnaOutputSections() -> [SettingsSection] {
         var rows: [SettingsRow] = [
             .action(CWL("扫描 DLNA 车机"), icon: ("radar", .systemPurple)) { [weak self] in self?.dlna.scan() },
-            .field(CWL("手动控制地址"), dlnaAddressField, placeholder: "http://192.168.1.10:1068 或完整控制地址"),
+            .field(CWL("手动控制地址"), dlnaAddressField, placeholder: "http://192.168.1.10 或完整控制地址"),
             .action(CWL("使用手动地址"), icon: ("link", .systemPurple)) { [weak self] in
                 guard let self else { return }
                 self.dlna.selectManual(self.dlnaAddressField.text ?? "")
@@ -3984,7 +3984,7 @@ extension ReceiverViewController {
         }
         return [
             SettingsSection(CWL("DLNA 车机投屏"),
-                footer: CWL("列表包含局域网内所有 UPnP/DLNA 设备，标有「不支持投屏」的没有 AVTransport 服务（如媒体服务器、手机、路由器）。接收端需开启渲染器并与 iPhone 同网；CarWithin 把直播地址交给它拉取，因此要求支持 HLS 或 MP4 直播。Macast 可填 http://电脑IP:1068，App 会自动读取它的控制地址。声音留在 iPhone。"),
+                footer: CWL("列表包含局域网内所有 UPnP/DLNA 设备，标有「不支持投屏」的没有 AVTransport 服务（如媒体服务器、手机、路由器）。接收端需开启渲染器并与 iPhone 同网；CarWithin 把直播地址交给它拉取，因此要求支持 HLS 或 MP4 直播。Macast 填 http://电脑IP 即可，App 会自动读取它的实际端口和控制地址。声音留在 iPhone。"),
                 rows)
         ]
     }

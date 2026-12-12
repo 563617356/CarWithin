@@ -297,9 +297,24 @@ final class DLNAController {
             if url.path.isEmpty || url.path == "/" || url.pathExtension.lowercased() == "xml" {
                 let group = DispatchGroup()
                 var discovered: DLNARenderer?
-                group.enter()
-                self.fetchDescription(location: url, usn: "") { discovered = $0; group.leave() }
-                group.wait()
+                // Try the standard device-description locations. Macast serves the real
+                // XML at lowercase /description.xml while /Description.xml is its web UI,
+                // so a bare host must probe both and use whichever yields AVTransport.
+                var candidates: [URL] = []
+                if url.path.isEmpty || url.path == "/" {
+                    candidates = [url.appendingPathComponent("description.xml"),
+                                  url.appendingPathComponent("Description.xml")]
+                } else {
+                    candidates = [url]
+                }
+                for candidateURL in candidates where discovered?.avTransportControlURL == nil {
+                    group.enter()
+                    self.fetchDescription(location: candidateURL, usn: "") { found in
+                        if found?.avTransportControlURL != nil { discovered = found }
+                        group.leave()
+                    }
+                    group.wait()
+                }
                 if let found = discovered, let foundControl = found.avTransportControlURL {
                     control = foundControl
                     location = found.location
