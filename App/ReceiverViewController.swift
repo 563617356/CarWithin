@@ -2840,7 +2840,7 @@ extension ReceiverViewController {
         updateCarLifeStatus(CWL("等待启动 CarPlay。"))
         updateAirPlayStatus(CWL("等待启动 CarPlay。"))
         updateDLNAStatus(CWL("DLNA：扫描并选择车机后启动 CarPlay。"))
-        dlnaAddressField.text = defaults.string(forKey: "dlnaManualAddress") ?? dlna.selected?.avTransportControlURL.absoluteString
+        dlnaAddressField.text = defaults.string(forKey: "dlnaManualAddress") ?? dlna.selected?.avTransportControlURL?.absoluteString
         dlnaAddressField.addTarget(self, action: #selector(saveDLNAAddress), for: .editingDidEnd)
         videoOutputSwitch.isOn = defaults.object(forKey: "videoOutputEnabled") as? Bool ?? true
         videoOutputSwitch.addTarget(self, action: #selector(videoOutputToggled), for: .valueChanged)
@@ -3966,7 +3966,7 @@ extension ReceiverViewController {
     private func dlnaOutputSections() -> [SettingsSection] {
         var rows: [SettingsRow] = [
             .action(CWL("扫描 DLNA 车机"), icon: ("radar", .systemPurple)) { [weak self] in self?.dlna.scan() },
-            .field(CWL("手动控制地址"), dlnaAddressField, placeholder: "http://192.168.1.10:49152/AVTransport/control"),
+            .field(CWL("手动控制地址"), dlnaAddressField, placeholder: "http://192.168.1.10:1068 或完整控制地址"),
             .action(CWL("使用手动地址"), icon: ("link", .systemPurple)) { [weak self] in
                 guard let self else { return }
                 self.dlna.selectManual(self.dlnaAddressField.text ?? "")
@@ -3975,15 +3975,16 @@ extension ReceiverViewController {
             .note(dlnaStatus)
         ]
         for renderer in dlna.renderers {
-            let name = renderer.name
+            let name = renderer.supportsPlayback ? renderer.name : renderer.name + "（不支持投屏）"
             let selected = dlna.selected == renderer
-            rows.append(.action(name, icon: (selected ? "checkmark.circle.fill" : "tv", .systemPurple), detail: { renderer.host }) { [weak self] in
+            let detail = renderer.deviceType.isEmpty ? renderer.host : "\(renderer.host) · \(renderer.deviceType)"
+            rows.append(.action(name, icon: (selected ? "checkmark.circle.fill" : (renderer.supportsPlayback ? "tv" : "server.rack"), .systemPurple), detail: { detail }) { [weak self] in
                 self?.dlna.select(renderer)
             })
         }
         return [
             SettingsSection(CWL("DLNA 车机投屏"),
-                footer: CWL("车机需开启 DLNA/UPnP 渲染器并与 iPhone 同网。CarWithin 把直播地址交给车机拉取，因此要求车机支持 HLS 或 MP4 直播；不支持时车机可能拒绝播放。声音留在 iPhone。"),
+                footer: CWL("列表包含局域网内所有 UPnP/DLNA 设备，标有「不支持投屏」的没有 AVTransport 服务（如媒体服务器、手机、路由器）。接收端需开启渲染器并与 iPhone 同网；CarWithin 把直播地址交给它拉取，因此要求支持 HLS 或 MP4 直播。Macast 可填 http://电脑IP:1068，App 会自动读取它的控制地址。声音留在 iPhone。"),
                 rows)
         ]
     }

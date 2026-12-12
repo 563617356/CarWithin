@@ -6,10 +6,12 @@ struct DLNARenderer: Hashable {
     let usn: String
     let name: String
     let location: URL
-    let avTransportControlURL: URL
+    let avTransportControlURL: URL?
     let renderingControlURL: URL?
+    let deviceType: String
 
-    var host: String { location.host ?? avTransportControlURL.host ?? "" }
+    var host: String { location.host ?? avTransportControlURL?.host ?? "" }
+    var supportsPlayback: Bool { avTransportControlURL != nil }
 }
 
 /// Minimal DLNA control point: SSDP discovery + AVTransport SOAP calls.
@@ -21,6 +23,7 @@ final class DLNAController {
     private static let ssdpHost = "239.255.255.250"
     private static let ssdpPort: UInt16 = 1900
     private static let mediaRendererType = "urn:schemas-upnp-org:device:MediaRenderer:1"
+    private static let allDevicesType = "ssdp:all"
     private static let avTransportType = "urn:schemas-upnp-org:service:AVTransport:1"
     private static let renderingControlType = "urn:schemas-upnp-org:service:RenderingControl:1"
 
@@ -45,7 +48,8 @@ final class DLNAController {
         let name = defaults.string(forKey: "dlnaRendererName") ?? location.host ?? "DLNA"
         let rendering = defaults.string(forKey: "dlnaRenderingControlURL").flatMap(URL.init(string:))
         selected = DLNARenderer(usn: location.absoluteString, name: name, location: location,
-                                avTransportControlURL: control, renderingControlURL: rendering)
+                                avTransportControlURL: control, renderingControlURL: rendering,
+                                deviceType: Self.mediaRendererType)
     }
 
     func configure(localAddress: String?) { self.localAddress = localAddress }
@@ -60,12 +64,12 @@ final class DLNAController {
                 return
             }
             self.scanning = true
-            self.state(CWL("DLNA：正在扫描同一局域网的车机…"))
+            self.state(CWL("DLNA：正在扫描同一局域网的 UPnP/DLNA 设备…"))
             let locations = self.ssdp(localAddress: address)
             guard !locations.isEmpty else {
                 self.scanning = false
                 self.renderersChanged()
-                self.state(CWL("DLNA：未发现 MediaRenderer，可手动填写控制地址。"))
+                self.state(CWL("DLNA：未发现 UPnP/DLNA 设备，可手动填写控制地址。"))
                 return
             }
             let group = DispatchGroup()
@@ -81,15 +85,20 @@ final class DLNAController {
                 }
             }
             group.wait()
-            found.sort { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
+            found.sort { lhs, rhs in
+                if lhs.supportsPlayback != rhs.supportsPlayback { return lhs.supportsPlayback }
+                return lhs.name.localizedCaseInsensitiveCompare(rhs.name) == .orderedAscending
+            }
             self.renderers = found
             self.scanning = false
             self.renderersChanged()
-            if self.selected == nil, let first = found.first {
+            if self.selected == nil, let first = found.first(where: { $0.supportsPlayback }) {
                 self.selected = first
                 self.state(CWL("DLNA：已自动选择 {1}", [first.name]))
             } else {
-                self.state(CWL("DLNA：发现 {1} 台设备。", [String(describing: found.count)]))
+                let playable = found.filter { $0.supportsPlayback }.count
+                self.state(CWL("DLNA：发现 {1} 台设备，其中 {2} 台可投屏。",
+                               [String(describing: found.count), String(describing: playable)]))
             }
         }
     }
@@ -104,11 +113,13 @@ final class DLNAController {
         defer { close(fd) }
         var reuse: Int32 = 1
         setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &reuse, socklen_t(MemoryLayout<Int32>.size))
+        // Bind to any local address: binding to the configured Wi-Fi IP can fail with
+        // EADDRNOTAVAIL (errno 49) when the interface changes after configuration.
         var bindAddress = sockaddr_in()
         bindAddress.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
         bindAddress.sin_family = sa_family_t(AF_INET)
         bindAddress.sin_port = 0
-        bindAddress.sin_addr.s_addr = inet_addr(localAddress)
+        bindAddress.sin_addr.s_addr = inet_addr("0.0.0.0")
         let bound = withUnsafePointer(to: &bindAddress) { pointer in
             pointer.withMemoryRebound(to: sockaddr.self, capacity: 1) {
                 bind(fd, $0, socklen_t(MemoryLayout<sockaddr_in>.size))
@@ -118,27 +129,45 @@ final class DLNAController {
             log(CWL("DLNA：SSDP 绑定失败（errno \(errno)）"))
             return []
         }
+        let preferred = inet_addr(localAddress)
+        var interfaceAddress = in_addr(s_addr: preferred == INADDR_NONE ? inet_addr("0.0.0.0") : preferred)
+        if setsockopt(fd, IPPROTO_IP, IP_MULTICAST_IF, &interfaceAddress,
+                      socklen_t(MemoryLayout<in_addr>.size)) != 0 {
+            log(CWL("DLNA：无法指定扫描网卡，改用默认接口（errno \(errno)）。"))
+        }
         var membership = ip_mreq(imr_multiaddr: in_addr(s_addr: inet_addr(Self.ssdpHost)),
-                                 imr_interface: in_addr(s_addr: inet_addr(localAddress)))
-        setsockopt(fd, IPPROTO_IP, IP_ADD_MEMBERSHIP, &membership, socklen_t(MemoryLayout<ip_mreq>.size))
+                                 imr_interface: interfaceAddress)
+        if setsockopt(fd, IPPROTO_IP, IP_ADD_MEMBERSHIP, &membership,
+                      socklen_t(MemoryLayout<ip_mreq>.size)) != 0 {
+            membership.imr_interface.s_addr = inet_addr("0.0.0.0")
+            if setsockopt(fd, IPPROTO_IP, IP_ADD_MEMBERSHIP, &membership,
+                          socklen_t(MemoryLayout<ip_mreq>.size)) != 0 {
+                log(CWL("DLNA：加入 SSDP 组播失败（errno \(errno)）。"))
+                return []
+            }
+        }
 
-        let request = "M-SEARCH * HTTP/1.1\r\n" +
-            "HOST: \(Self.ssdpHost):\(Self.ssdpPort)\r\n" +
-            "MAN: \"ssdp:discover\"\r\n" +
-            "MX: 2\r\n" +
-            "ST: \(Self.mediaRendererType)\r\n" +
-            "USER-AGENT: CarWithin/1.0 UPnP/1.1\r\n\r\n"
         var target = sockaddr_in()
         target.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
         target.sin_family = sa_family_t(AF_INET)
         target.sin_port = in_port_t(Self.ssdpPort).bigEndian
         target.sin_addr.s_addr = inet_addr(Self.ssdpHost)
-        let bytes = Array(request.utf8)
-        for _ in 0..<2 {
-            _ = bytes.withUnsafeBytes { raw in
-                withUnsafePointer(to: &target) { pointer in
-                    pointer.withMemoryRebound(to: sockaddr.self, capacity: 1) {
-                        sendto(fd, raw.baseAddress, raw.count, 0, $0, socklen_t(MemoryLayout<sockaddr_in>.size))
+        // Ask both for renderers and for all UPnP devices so non-renderer devices
+        // (MediaServer, phones, routers) can be shown in the list as non-playable.
+        for searchTarget in [Self.mediaRendererType, Self.allDevicesType] {
+            let request = "M-SEARCH * HTTP/1.1\r\n" +
+                "HOST: \(Self.ssdpHost):\(Self.ssdpPort)\r\n" +
+                "MAN: \"ssdp:discover\"\r\n" +
+                "MX: 2\r\n" +
+                "ST: \(searchTarget)\r\n" +
+                "USER-AGENT: CarWithin/1.0 UPnP/1.1\r\n\r\n"
+            let bytes = Array(request.utf8)
+            for _ in 0..<2 {
+                _ = bytes.withUnsafeBytes { raw in
+                    withUnsafePointer(to: &target) { pointer in
+                        pointer.withMemoryRebound(to: sockaddr.self, capacity: 1) {
+                            sendto(fd, raw.baseAddress, raw.count, 0, $0, socklen_t(MemoryLayout<sockaddr_in>.size))
+                        }
                     }
                 }
             }
@@ -186,10 +215,11 @@ final class DLNAController {
             let parser = DescriptionParser(base: location)
             let xmlParser = XMLParser(data: data)
             xmlParser.delegate = parser
-            guard xmlParser.parse(), let transport = parser.avTransportControlURL else { completion(nil); return }
+            guard xmlParser.parse() else { completion(nil); return }
             completion(DLNARenderer(usn: usn, name: parser.name.isEmpty ? (location.host ?? "DLNA") : parser.name,
-                                    location: location, avTransportControlURL: transport,
-                                    renderingControlURL: parser.renderingControlControlURL))
+                                    location: location, avTransportControlURL: parser.avTransportControlURL,
+                                    renderingControlURL: parser.renderingControlControlURL,
+                                    deviceType: parser.deviceType))
         }.resume()
     }
 
@@ -199,6 +229,7 @@ final class DLNAController {
         private var text = ""
         private var serviceType = ""
         private(set) var name = ""
+        private(set) var deviceType = ""
         private(set) var avTransportControlURL: URL?
         private(set) var renderingControlControlURL: URL?
 
@@ -216,6 +247,7 @@ final class DLNAController {
             let value = text.trimmingCharacters(in: .whitespacesAndNewlines)
             switch elementName.lowercased() {
             case "friendlyname": name = value
+            case "devicetype": deviceType = value
             case "servicetype": serviceType = value
             case "controlurl":
                 let resolved = URL(string: value, relativeTo: base)?.absoluteURL
@@ -251,15 +283,37 @@ final class DLNAController {
         queue.async { [weak self] in
             guard let self, !trimmed.isEmpty else { return }
             let candidate = trimmed.hasPrefix("http://") || trimmed.hasPrefix("https://") ? trimmed : "http://\(trimmed)"
-            guard var url = URL(string: candidate), let host = url.host else {
+            guard             var url = URL(string: candidate), let host = url.host else {
                 self.state(CWL("DLNA：请输入有效的车机地址。"))
                 return
             }
-            if url.path.isEmpty || url.path == "/" {
-                url = url.deletingLastPathComponent().appendingPathComponent("AVTransport/control")
+            var control = url
+            var location = url
+            var name = host
+            var rendering: URL?
+            var deviceType = Self.mediaRendererType
+            // A bare host (or a description XML) does not tell us the SOAP path. Macast,
+            // for example, uses /AVTransport/action instead of /AVTransport/control.
+            if url.path.isEmpty || url.path == "/" || url.pathExtension.lowercased() == "xml" {
+                let group = DispatchGroup()
+                var discovered: DLNARenderer?
+                group.enter()
+                self.fetchDescription(location: url, usn: "") { discovered = $0; group.leave() }
+                group.wait()
+                if let found = discovered, let foundControl = found.avTransportControlURL {
+                    control = foundControl
+                    location = found.location
+                    name = found.name
+                    rendering = found.renderingControlURL
+                    deviceType = found.deviceType
+                } else {
+                    let base = candidate.hasSuffix("/") ? String(candidate.dropLast()) : candidate
+                    control = URL(string: base + "/AVTransport/control") ?? url
+                }
             }
-            let renderer = DLNARenderer(usn: url.absoluteString, name: host, location: url,
-                                        avTransportControlURL: url, renderingControlURL: nil)
+            let renderer = DLNARenderer(usn: location.absoluteString, name: name, location: location,
+                                        avTransportControlURL: control, renderingControlURL: rendering,
+                                        deviceType: deviceType)
             self.selected = renderer
             self.state(CWL("DLNA：已使用手动地址 {1}", [host]))
             if let stream = self.currentStreamURL { self.castOnQueue(streamURL: stream) }
@@ -269,7 +323,11 @@ final class DLNAController {
     private func persist() {
         let defaults = UserDefaults.standard
         if let renderer = selected {
-            defaults.set(renderer.avTransportControlURL.absoluteString, forKey: "dlnaControlURL")
+            if let control = renderer.avTransportControlURL {
+                defaults.set(control.absoluteString, forKey: "dlnaControlURL")
+            } else {
+                defaults.removeObject(forKey: "dlnaControlURL")
+            }
             defaults.set(renderer.location.absoluteString, forKey: "dlnaLocation")
             defaults.set(renderer.name, forKey: "dlnaRendererName")
             if let rendering = renderer.renderingControlURL {
@@ -295,6 +353,10 @@ final class DLNAController {
             state(CWL("DLNA：请先扫描或填写车机地址。"))
             return
         }
+        guard let control = renderer.avTransportControlURL else {
+            state(CWL("DLNA：{1} 不是 DLNA 渲染器（没有 AVTransport 服务），无法投屏。", [renderer.name]))
+            return
+        }
         currentStreamURL = streamURL
         state(CWL("DLNA：正在向 {1} 发送直播地址…", [renderer.name]))
         let metadata = """
@@ -302,7 +364,7 @@ final class DLNAController {
         """
         let arguments = "<InstanceID>0</InstanceID><CurrentURI>\(escape(streamURL.absoluteString))</CurrentURI>" +
             "<CurrentURIMetaData>\(escape(metadata))</CurrentURIMetaData>"
-        soap(service: "AVTransport", controlURL: renderer.avTransportControlURL, action: "SetAVTransportURI", arguments: arguments) { [weak self] result in
+        soap(service: "AVTransport", controlURL: control, action: "SetAVTransportURI", arguments: arguments) { [weak self] result in
             guard let self else { return }
             switch result {
             case .failure(let error):
@@ -318,7 +380,8 @@ final class DLNAController {
     }
 
     private func playOnQueue(renderer: DLNARenderer) {
-        soap(service: "AVTransport", controlURL: renderer.avTransportControlURL, action: "Play",
+        guard let control = renderer.avTransportControlURL else { return }
+        soap(service: "AVTransport", controlURL: control, action: "Play",
              arguments: "<InstanceID>0</InstanceID><Speed>1</Speed>") { [weak self] result in
             guard let self else { return }
             switch result {
@@ -340,8 +403,8 @@ final class DLNAController {
             guard let self else { return }
             self.monitor?.cancel(); self.monitor = nil
             self.currentStreamURL = nil
-            guard let renderer = self.selected else { return }
-            self.soap(service: "AVTransport", controlURL: renderer.avTransportControlURL, action: "Stop",
+            guard let renderer = self.selected, let control = renderer.avTransportControlURL else { return }
+            self.soap(service: "AVTransport", controlURL: control, action: "Stop",
                       arguments: "<InstanceID>0</InstanceID>") { [weak self] result in
                 if case .failure(let error) = result {
                     self?.log(CWL("DLNA：停止播放时出错：{1}", [error.localizedDescription]))
@@ -360,8 +423,8 @@ final class DLNAController {
     }
 
     private func checkTransport() {
-        guard let renderer = selected, currentStreamURL != nil else { return }
-        soap(service: "AVTransport", controlURL: renderer.avTransportControlURL, action: "GetTransportInfo",
+        guard let renderer = selected, let control = renderer.avTransportControlURL, currentStreamURL != nil else { return }
+        soap(service: "AVTransport", controlURL: control, action: "GetTransportInfo",
              arguments: "<InstanceID>0</InstanceID>") { [weak self] result in
             guard let self, let xml = try? result.get(), !Self.isFault(xml) else { return }
             let state = Self.tag("CurrentTransportState", in: xml) ?? ""
