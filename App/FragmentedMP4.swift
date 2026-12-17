@@ -170,7 +170,11 @@ final class CarPlayHLS {
             segments.append(Segment(number: segmentNumber,
                 duration: Double(pendingDuration) / Double(format.timescale), data: pending))
             segmentNumber += 1
-            while segments.count > 6 || segments.reduce(0, { $0 + $1.data.count }) > 32 * 1024 * 1024 {
+            // Keep a minimal 3-segment window: a receiver that falls further behind
+            // asks for a segment already evicted, gets 404, and re-syncs to live
+            // instead of buffering seconds of stale picture. 3 is the floor for a
+            // usable sliding playlist (announce needs >= 3 segments).
+            while segments.count > 3 || segments.reduce(0, { $0 + $1.data.count }) > 32 * 1024 * 1024 {
                 segments.removeFirst()
             }
             pending = Data(); pendingFrames = 0; pendingDuration = 0
